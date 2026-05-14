@@ -115,12 +115,19 @@ func (r *HelmReconciler) reconcileHelmCharts(ctx context.Context, releaseName, r
 
 	var results []chartUpgradeResult
 	for _, chart := range orderedCharts {
-		state, err := r.reconcileChart(ctx, chart)
+		state, err := r.reconcileChart(ctx, chart, runtimeSourcesForChart(config, chart.GetName()))
 		if err != nil {
+			var runtimeErr *upgrade.RuntimeValueSourceError
+			if !errors.As(err, &runtimeErr) {
+				return &upgrade.PhaseStatus{
+					State:   lifecyclev1alpha1.UpgradeFailed,
+					Message: fmt.Sprintf("Failed to reconcile chart %s: %v", chart.GetName(), err),
+				}, err
+			}
 			return &upgrade.PhaseStatus{
 				State:   lifecyclev1alpha1.UpgradeFailed,
-				Message: fmt.Sprintf("Failed to reconcile chart %s: %v", chart.GetName(), err),
-			}, err
+				Message: err.Error(),
+			}, nil
 		}
 
 		results = append(results, chartUpgradeResult{
@@ -136,6 +143,31 @@ func (r *HelmReconciler) reconcileHelmCharts(ctx context.Context, releaseName, r
 	}
 
 	return r.aggregateResults(results, len(orderedCharts)), nil
+}
+
+func runtimeSourcesForChart(config *upgrade.HelmChartConfig, chartName string) []upgrade.RuntimeValueSource {
+	if config == nil || config.RuntimeValueSources == nil {
+		return nil
+	}
+	return config.RuntimeValueSources[chartName]
+}
+
+func toHelmValuesSecrets(sources []upgrade.RuntimeValueSource) []helmv1.SecretSpec {
+	if len(sources) == 0 {
+		return nil
+	}
+
+	out := make([]helmv1.SecretSpec, 0, len(sources))
+	for _, source := range sources {
+		if source.SecretRef == nil {
+			continue
+		}
+		out = append(out, helmv1.SecretSpec{
+			Name: source.SecretRef.Name,
+			Keys: slices.Clone(source.SecretRef.Keys),
+		})
+	}
+	return out
 }
 
 // sortChartsByDependencies returns charts sorted so that dependencies come before dependents.
@@ -191,7 +223,7 @@ func sortChartsByDependencies(charts []*api.HelmChart) ([]*api.HelmChart, error)
 
 // reconcileChart reconciles a single chart and returns its state.
 // If the chart is not installed on the cluster, it is skipped.
-func (r *HelmReconciler) reconcileChart(ctx context.Context, chart *api.HelmChart) (helm.ChartState, error) {
+func (r *HelmReconciler) reconcileChart(ctx context.Context, chart *api.HelmChart, runtimeSources []upgrade.RuntimeValueSource) (helm.ChartState, error) {
 	logger := log.FromContext(ctx)
 	chartName := chart.GetName()
 
@@ -213,7 +245,8 @@ func (r *HelmReconciler) reconcileChart(ctx context.Context, chart *api.HelmChar
 	}, existing)
 
 	if apierrors.IsNotFound(err) {
-		if helmRelease.ChartVersion == chart.Version {
+		desiredValuesSecrets := toHelmValuesSecrets(runtimeSources)
+		if helmRelease.ChartVersion == chart.Version && len(desiredValuesSecrets) == 0 {
 			logger.Info("Chart already at target version", "chart", chartName, "version", chart.Version)
 			return helm.ChartStateVersionAlreadyInstalled, nil
 		}
@@ -222,19 +255,30 @@ func (r *HelmReconciler) reconcileChart(ctx context.Context, chart *api.HelmChar
 		logger.Info("Creating HelmChart CR for upgrade", "chart", chartName,
 			"currentVersion", helmRelease.ChartVersion,
 			"targetVersion", chart.Version)
-		return helm.ChartStateInProgress, r.createHelmChartFromRelease(ctx, chart, helmRelease)
+		if err := r.validateRuntimeValueSources(ctx, chart.GetName(), runtimeSources); err != nil {
+			return helm.ChartStateFailed, err
+		}
+		return helm.ChartStateInProgress, r.createHelmChartFromRelease(ctx, chart, helmRelease, runtimeSources)
 	}
 
 	if err != nil {
 		return helm.ChartStateUnknown, fmt.Errorf("getting HelmChart: %w", err)
 	}
 
-	// Update existing HelmChart CR if version differs
-	if existing.Spec.Version != chart.Version {
-		logger.Info("Updating HelmChart for upgrade", "chart", chartName,
+	desiredValuesSecrets := toHelmValuesSecrets(runtimeSources)
+	valuesSecretsEqual := slices.EqualFunc(existing.Spec.ValuesSecrets, desiredValuesSecrets, func(a, b helmv1.SecretSpec) bool {
+		return a.Name == b.Name && slices.Equal(a.Keys, b.Keys) && a.IgnoreUpdates == b.IgnoreUpdates
+	})
+
+	// Update existing HelmChart CR if version or runtime wiring differs.
+	if existing.Spec.Version != chart.Version || !valuesSecretsEqual {
+		logger.Info("Updating HelmChart for desired release wiring", "chart", chartName,
 			"currentVersion", existing.Spec.Version,
 			"targetVersion", chart.Version)
-		return helm.ChartStateInProgress, r.updateHelmChart(ctx, chart, existing)
+		if err := r.validateRuntimeValueSources(ctx, chart.GetName(), runtimeSources); err != nil {
+			return helm.ChartStateFailed, err
+		}
+		return helm.ChartStateInProgress, r.updateHelmChart(ctx, chart, existing, runtimeSources)
 	}
 
 	// HelmChart exists with target version, check job status
@@ -242,8 +286,8 @@ func (r *HelmReconciler) reconcileChart(ctx context.Context, chart *api.HelmChar
 }
 
 // createHelmChartFromRelease creates a HelmChart CR from an existing Helm release.
-func (r *HelmReconciler) createHelmChartFromRelease(ctx context.Context, chart *api.HelmChart, release *helm.ReleaseInfo) error {
-	helmChart, err := r.buildHelmChart(chart, release.Namespace)
+func (r *HelmReconciler) createHelmChartFromRelease(ctx context.Context, chart *api.HelmChart, release *helm.ReleaseInfo, runtimeSources []upgrade.RuntimeValueSource) error {
+	helmChart, err := r.buildHelmChart(chart, release.Namespace, runtimeSources)
 	if err != nil {
 		return fmt.Errorf("building HelmChart: %w", err)
 	}
@@ -262,7 +306,7 @@ func (r *HelmReconciler) createHelmChartFromRelease(ctx context.Context, chart *
 }
 
 // updateHelmChart updates an existing HelmChart CR to trigger an upgrade.
-func (r *HelmReconciler) updateHelmChart(ctx context.Context, chart *api.HelmChart, existing *helmv1.HelmChart) error {
+func (r *HelmReconciler) updateHelmChart(ctx context.Context, chart *api.HelmChart, existing *helmv1.HelmChart, runtimeSources []upgrade.RuntimeValueSource) error {
 	repoURL, err := r.resolveRepositoryURL(chart)
 	if err != nil {
 		return fmt.Errorf("parsing repository URL for chart %q: %w", chart.Name, err)
@@ -285,6 +329,7 @@ func (r *HelmReconciler) updateHelmChart(ctx context.Context, chart *api.HelmCha
 		existing.Spec.Chart = chart.Chart
 		existing.Spec.Repo = repoURL.String()
 	}
+	existing.Spec.ValuesSecrets = toHelmValuesSecrets(runtimeSources)
 
 	// Merge existing values with new manifest values
 	if len(chart.Values) > 0 {
@@ -307,7 +352,7 @@ func (r *HelmReconciler) updateHelmChart(ctx context.Context, chart *api.HelmCha
 }
 
 // buildHelmChart creates a HelmChart resource from the manifest chart definition.
-func (r *HelmReconciler) buildHelmChart(chart *api.HelmChart, targetNamespace string) (*helmv1.HelmChart, error) {
+func (r *HelmReconciler) buildHelmChart(chart *api.HelmChart, targetNamespace string, runtimeSources []upgrade.RuntimeValueSource) (*helmv1.HelmChart, error) {
 	name := chart.GetName()
 	repoURL, err := r.resolveRepositoryURL(chart)
 	if err != nil {
@@ -337,6 +382,7 @@ func (r *HelmReconciler) buildHelmChart(chart *api.HelmChart, targetNamespace st
 			Version:         chart.Version,
 			TargetNamespace: targetNamespace,
 			BackOffLimit:    &backoffLimit,
+			ValuesSecrets:   toHelmValuesSecrets(runtimeSources),
 		},
 	}
 
@@ -359,6 +405,41 @@ func (r *HelmReconciler) buildHelmChart(chart *api.HelmChart, targetNamespace st
 	}
 
 	return helmChart, nil
+}
+
+func (r *HelmReconciler) validateRuntimeValueSources(ctx context.Context, chartName string, sources []upgrade.RuntimeValueSource) error {
+	for _, source := range sources {
+		if source.SecretRef == nil {
+			continue
+		}
+
+		secret := &corev1.Secret{}
+		err := r.Get(ctx, types.NamespacedName{Name: source.SecretRef.Name, Namespace: HelmChartNamespace}, secret)
+		if apierrors.IsNotFound(err) {
+			return &upgrade.RuntimeValueSourceError{Message: fmt.Sprintf(
+				"Runtime value source for chart %q references missing Secret %q in namespace %q",
+				chartName,
+				source.SecretRef.Name,
+				HelmChartNamespace,
+			)}
+		}
+		if err != nil {
+			return fmt.Errorf("getting runtime value Secret %q in namespace %q: %w", source.SecretRef.Name, HelmChartNamespace, err)
+		}
+
+		for _, key := range source.SecretRef.Keys {
+			if _, ok := secret.Data[key]; !ok {
+				return &upgrade.RuntimeValueSourceError{Message: fmt.Sprintf(
+					"Runtime value source for chart %q references missing key %q in Secret %q in namespace %q",
+					chartName,
+					key,
+					source.SecretRef.Name,
+					HelmChartNamespace,
+				)}
+			}
+		}
+	}
+	return nil
 }
 
 // resolveRepositoryURL resolves and parses the repository URL for a chart.

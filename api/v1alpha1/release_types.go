@@ -90,6 +90,38 @@ type ReleaseSpec struct {
 	// DisableDrain specifies whether nodes drain should be disabled.
 	// +optional
 	DisableDrain bool `json:"disableDrain"`
+	// ChartValuesFrom assigns runtime value sources to manifest chart targets.
+	// +optional
+	ChartValuesFrom []ChartValuesFrom `json:"chartValuesFrom,omitempty"`
+}
+
+// ChartValuesFrom assigns runtime value sources to a manifest chart.
+type ChartValuesFrom struct {
+	// Chart is the manifest chart name that receives the runtime values.
+	// +kubebuilder:validation:MinLength=1
+	Chart string `json:"chart"`
+	// ValuesFrom contains runtime value sources applied to the chart in listed order.
+	// +kubebuilder:validation:MinItems=1
+	ValuesFrom []ValueFromSource `json:"valuesFrom"`
+}
+
+// ValueFromSource declares one supported runtime value source.
+// +kubebuilder:validation:XValidation:rule="has(self.secretRef)",message="exactly one valuesFrom source is required"
+type ValueFromSource struct {
+	// SecretRef references a Secret in the HelmChart namespace.
+	// +optional
+	SecretRef *SecretValueSource `json:"secretRef,omitempty"`
+}
+
+// SecretValueSource references Secret keys that contain Helm values content.
+type SecretValueSource struct {
+	// Name is the Secret name in the HelmChart namespace.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Keys are explicit Secret data entries that contain Helm values content.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:MinLength=1
+	Keys []string `json:"keys"`
 }
 
 // ReleaseStatus defines the observed state of Release

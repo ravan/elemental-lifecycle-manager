@@ -39,6 +39,57 @@ spec:
           spec:
             description: spec defines the desired state of Release
             properties:
+              chartValuesFrom:
+                description: ChartValuesFrom assigns runtime value sources to manifest
+                  chart targets.
+                items:
+                  description: ChartValuesFrom assigns runtime value sources to a
+                    manifest chart.
+                  properties:
+                    chart:
+                      description: Chart is the manifest chart name that receives
+                        the runtime values.
+                      minLength: 1
+                      type: string
+                    valuesFrom:
+                      description: ValuesFrom contains runtime value sources applied
+                        to the chart in listed order.
+                      items:
+                        description: ValueFromSource declares one supported runtime
+                          value source.
+                        properties:
+                          secretRef:
+                            description: SecretRef references a Secret in the HelmChart
+                              namespace.
+                            properties:
+                              keys:
+                                description: Keys are explicit Secret data entries
+                                  that contain Helm values content.
+                                items:
+                                  minLength: 1
+                                  type: string
+                                minItems: 1
+                                type: array
+                              name:
+                                description: Name is the Secret name in the HelmChart
+                                  namespace.
+                                minLength: 1
+                                type: string
+                            required:
+                            - keys
+                            - name
+                            type: object
+                        type: object
+                        x-kubernetes-validations:
+                        - message: exactly one valuesFrom source is required
+                          rule: has(self.secretRef)
+                      minItems: 1
+                      type: array
+                  required:
+                  - chart
+                  - valuesFrom
+                  type: object
+                type: array
               disableDrain:
                 description: DisableDrain specifies whether nodes drain should be
                   disabled.

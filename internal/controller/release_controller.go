@@ -126,6 +126,12 @@ func (r *ReleaseReconciler) reconcileNormal(ctx context.Context, release *lifecy
 
 	config, err := r.parseUpgradeConfig(ctx, manifest, release)
 	if err != nil {
+		var runtimeErr *upgrade.RuntimeValueSourceError
+		if errors.As(err, &runtimeErr) {
+			setCondition(release, lifecyclev1alpha1.ConditionHelmChartsUpgraded, metav1.ConditionFalse,
+				lifecyclev1alpha1.UpgradeFailed, err.Error())
+			return ctrl.Result{}, nil
+		}
 		return ctrl.Result{}, fmt.Errorf("parsing upgrade config: %w", err)
 	}
 
@@ -232,7 +238,7 @@ func (r *ReleaseReconciler) parseUpgradeConfig(ctx context.Context, manifest *re
 		return nil, fmt.Errorf("parsing drain options: %w", err)
 	}
 
-	return upgrade.NewConfig(manifest, release.Spec.Version, types.NamespacedName{Name: release.Name, Namespace: release.Namespace}, opts)
+	return upgrade.NewConfig(manifest, release.Spec.Version, types.NamespacedName{Name: release.Name, Namespace: release.Namespace}, opts, release.Spec.ChartValuesFrom)
 }
 
 // cleanupOldVersionPlans deletes SUC Plans from a previous version.

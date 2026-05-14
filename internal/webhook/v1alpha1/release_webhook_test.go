@@ -83,7 +83,28 @@ var _ = Describe("Release Webhook", func() {
 			Expect(err).To(MatchError(ContainSubstring("\"v1\" is not a semantic version")))
 		})
 
-		It("Should admit if all required fields are provided", func() {
+		It("Should reject exact duplicate runtime value sources after normalizing key order", func() {
+			release := &lifecyclev1alpha1.Release{
+				ObjectMeta: metav1.ObjectMeta{Name: "duplicate-runtime-values-release", Namespace: testNamespace},
+				Spec: lifecyclev1alpha1.ReleaseSpec{
+					Registry: testRegistry,
+					Version:  "0.6.1",
+					ChartValuesFrom: []lifecyclev1alpha1.ChartValuesFrom{{
+						Chart: "rocket-chat",
+						ValuesFrom: []lifecyclev1alpha1.ValueFromSource{
+							{SecretRef: &lifecyclev1alpha1.SecretValueSource{Name: "runtime-values", Keys: []string{"base.yaml", "override.yaml"}}},
+							{SecretRef: &lifecyclev1alpha1.SecretValueSource{Name: "runtime-values", Keys: []string{"override.yaml", "base.yaml"}}},
+						},
+					}},
+				},
+			}
+
+			err := k8sClient.Create(ctx, release)
+			Expect(err).To(HaveOccurred())
+			Expect(err).To(MatchError(ContainSubstring(`duplicate runtime value source for chart "rocket-chat" and Secret "runtime-values" with keys "base.yaml,override.yaml"`)))
+		})
+
+		It("Should admit chart-scoped secret runtime value sources", func() {
 			release := &lifecyclev1alpha1.Release{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      testReleaseName,
@@ -91,7 +112,16 @@ var _ = Describe("Release Webhook", func() {
 				},
 				Spec: lifecyclev1alpha1.ReleaseSpec{
 					Registry: testRegistry,
-					Version:  "0.5.0",
+					Version:  "0.6.0",
+					ChartValuesFrom: []lifecyclev1alpha1.ChartValuesFrom{{
+						Chart: "rocket-chat",
+						ValuesFrom: []lifecyclev1alpha1.ValueFromSource{{
+							SecretRef: &lifecyclev1alpha1.SecretValueSource{
+								Name: "rig-product-runtime-values",
+								Keys: []string{"values.yaml"},
+							},
+						}},
+					}},
 				},
 			}
 
@@ -167,6 +197,26 @@ var _ = Describe("Release Webhook", func() {
 
 			meta.SetStatusCondition(&release.Status.Conditions, condition)
 			Expect(k8sClient.Status().Update(ctx, release)).To(Succeed())
+
+			Expect(k8sClient.Update(ctx, release)).To(Succeed())
+		})
+
+		It("Should allow the same secret and key under different chart targets", func() {
+			release.Spec.Version = "0.6.1"
+			release.Spec.ChartValuesFrom = []lifecyclev1alpha1.ChartValuesFrom{
+				{Chart: "rocket-chat", ValuesFrom: []lifecyclev1alpha1.ValueFromSource{{SecretRef: &lifecyclev1alpha1.SecretValueSource{Name: "runtime-values", Keys: []string{"values.yaml"}}}}},
+				{Chart: "postgresql", ValuesFrom: []lifecyclev1alpha1.ValueFromSource{{SecretRef: &lifecyclev1alpha1.SecretValueSource{Name: "runtime-values", Keys: []string{"values.yaml"}}}}},
+			}
+
+			Expect(k8sClient.Update(ctx, release)).To(Succeed())
+		})
+
+		It("Should allow repeated chart targets when runtime value sources differ", func() {
+			release.Spec.Version = "0.6.2"
+			release.Spec.ChartValuesFrom = []lifecyclev1alpha1.ChartValuesFrom{
+				{Chart: "rocket-chat", ValuesFrom: []lifecyclev1alpha1.ValueFromSource{{SecretRef: &lifecyclev1alpha1.SecretValueSource{Name: "base-values", Keys: []string{"values.yaml"}}}}},
+				{Chart: "rocket-chat", ValuesFrom: []lifecyclev1alpha1.ValueFromSource{{SecretRef: &lifecyclev1alpha1.SecretValueSource{Name: "override-values", Keys: []string{"values.yaml"}}}}},
+			}
 
 			Expect(k8sClient.Update(ctx, release)).To(Succeed())
 		})

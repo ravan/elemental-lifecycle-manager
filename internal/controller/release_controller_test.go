@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -108,6 +109,45 @@ var _ = Describe("Release Controller", func() {
 				NamespacedName: typeNamespacedName,
 			})
 			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("sets HelmChartsUpgraded Failed when runtime value source targets an unknown manifest chart", func() {
+			defaultRelease.Spec.ChartValuesFrom = []lifecyclev1alpha1.ChartValuesFrom{{
+				Chart: "missing",
+				ValuesFrom: []lifecyclev1alpha1.ValueFromSource{{
+					SecretRef: &lifecyclev1alpha1.SecretValueSource{Name: "runtime-values", Keys: []string{"values.yaml"}},
+				}},
+			}}
+			Expect(k8sClient.Update(defaultCtx, defaultRelease)).To(Succeed())
+
+			defaultManifestRetrieve = func(_ context.Context, _, _ string) (*resolver.ResolvedManifest, error) {
+				return &resolver.ResolvedManifest{
+					CorePlatform: &core.ReleaseManifest{
+						Metadata: &api.Metadata{},
+						Components: core.Components{
+							OperatingSystem: &core.OperatingSystem{Image: core.Image{Base: "registry.example.com/os:1.0.0"}},
+							Kubernetes:      &core.Kubernetes{Image: "registry.example.com/k8s:1.0.0", Version: "1.0.0"},
+							Helm: &api.Helm{Charts: []*api.HelmChart{
+								{Name: "rocket-chat", Chart: "rocket-chat", Version: "1.0.0"},
+							}},
+						},
+					},
+				}, nil
+			}
+			defaultReconciler.RetrieveManifest = defaultManifestRetrieve
+
+			_, err := defaultReconciler.Reconcile(defaultCtx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = defaultReconciler.Reconcile(defaultCtx, reconcile.Request{NamespacedName: typeNamespacedName})
+			Expect(err).NotTo(HaveOccurred())
+
+			updated := &lifecyclev1alpha1.Release{}
+			Expect(k8sClient.Get(defaultCtx, typeNamespacedName, updated)).To(Succeed())
+			condition := meta.FindStatusCondition(updated.Status.Conditions, lifecyclev1alpha1.ConditionHelmChartsUpgraded)
+			Expect(condition).NotTo(BeNil())
+			Expect(condition.Status).To(Equal(metav1.ConditionFalse))
+			Expect(condition.Reason).To(Equal(lifecyclev1alpha1.UpgradeFailed))
+			Expect(condition.Message).To(Equal(`Runtime value source targets unknown chart "missing"; available charts: rocket-chat`))
 		})
 	})
 })

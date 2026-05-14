@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	lifecyclev1alpha1 "github.com/suse/elemental-lifecycle-manager/api/v1alpha1"
 	"github.com/suse/elemental/v3/pkg/manifest/api"
 	"github.com/suse/elemental/v3/pkg/manifest/resolver"
 	"k8s.io/apimachinery/pkg/types"
@@ -74,10 +75,23 @@ type HelmChartConfig struct {
 	Charts []*api.HelmChart
 	// Repositories is the list of Helm repositories.
 	Repositories []*api.HelmRepository
+	// RuntimeValueSources contains chart-keyed runtime values sources in Release spec order.
+	RuntimeValueSources map[string][]RuntimeValueSource
+}
+
+// RuntimeValueSource is the upgrade-internal representation of one runtime Helm values source.
+type RuntimeValueSource struct {
+	SecretRef *SecretRuntimeValueSource
+}
+
+// SecretRuntimeValueSource references Secret keys in the HelmChart namespace.
+type SecretRuntimeValueSource struct {
+	Name string
+	Keys []string
 }
 
 // NewConfig constructs a release upgrade specification from the given data.
-func NewConfig(manifest *resolver.ResolvedManifest, releaseVersion string, releaseNamespacedName types.NamespacedName, drainOpts *DrainOpts) (*Config, error) {
+func NewConfig(manifest *resolver.ResolvedManifest, releaseVersion string, releaseNamespacedName types.NamespacedName, drainOpts *DrainOpts, chartValuesFrom []lifecyclev1alpha1.ChartValuesFrom) (*Config, error) {
 	if manifest == nil {
 		return nil, fmt.Errorf("manifest is nil")
 	}
@@ -113,6 +127,14 @@ func NewConfig(manifest *resolver.ResolvedManifest, releaseVersion string, relea
 	} else {
 		solution := manifest.SolutionExtension
 		config.HelmCharts = helmChartConfig(core.Components.Helm, solution.Components.Helm)
+	}
+
+	if config.HelmCharts == nil && len(chartValuesFrom) > 0 {
+		return nil, &RuntimeValueSourceError{Message: fmt.Sprintf("Runtime value source targets unknown chart %q; available charts: ", chartValuesFrom[0].Chart)}
+	}
+
+	if err := ApplyRuntimeValueSources(config.HelmCharts, chartValuesFrom); err != nil {
+		return nil, err
 	}
 
 	return config, nil

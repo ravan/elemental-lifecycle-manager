@@ -20,6 +20,8 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -60,6 +62,10 @@ func (r *ReleaseValidator) ValidateCreate(ctx context.Context, release *lifecycl
 		return nil, fmt.Errorf("validating release version: %w", err)
 	}
 
+	if err := validateRuntimeValueSources(release); err != nil {
+		return nil, err
+	}
+
 	releaseList := &lifecyclev1alpha1.ReleaseList{}
 	if err := r.client.List(ctx, releaseList); err != nil {
 		return nil, fmt.Errorf("listing existing releases: %w", err)
@@ -86,6 +92,10 @@ func (r *ReleaseValidator) ValidateUpdate(_ context.Context, oldRelease, newRele
 
 	if newRelease.Spec.Registry == "" {
 		return nil, fmt.Errorf("release registry is required")
+	}
+
+	if err = validateRuntimeValueSources(newRelease); err != nil {
+		return nil, err
 	}
 
 	if err = validateNoUpgradeInProgress(oldRelease); err != nil {
@@ -148,4 +158,31 @@ func validateReleaseVersion(releaseVersion string) (*version.Version, error) {
 	}
 
 	return v, nil
+}
+
+func validateRuntimeValueSources(release *lifecyclev1alpha1.Release) error {
+	seen := map[string]struct{}{}
+
+	for _, chartValues := range release.Spec.ChartValuesFrom {
+		for _, source := range chartValues.ValuesFrom {
+			if source.SecretRef == nil {
+				return fmt.Errorf("runtime value source for chart %q must set secretRef", chartValues.Chart)
+			}
+
+			keys := slices.Clone(source.SecretRef.Keys)
+			slices.Sort(keys)
+			signature := fmt.Sprintf("%s\x00%s\x00%s", chartValues.Chart, source.SecretRef.Name, strings.Join(keys, "\x00"))
+			if _, ok := seen[signature]; ok {
+				return fmt.Errorf(
+					"duplicate runtime value source for chart %q and Secret %q with keys %q",
+					chartValues.Chart,
+					source.SecretRef.Name,
+					strings.Join(keys, ","),
+				)
+			}
+			seen[signature] = struct{}{}
+		}
+	}
+
+	return nil
 }
