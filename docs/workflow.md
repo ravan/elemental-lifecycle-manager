@@ -51,16 +51,16 @@ While the node-level upgrades are running, the `Helm Controller` creates workloa
 
 To reliably determine that the Kubernetes upgrade phase has completed successfully, LCM verifies that each of these components has been upgraded and is available. LCM does this by monitoring the workloads created by the `Helm Controller` and marking the phase as `Completed` only when the Kubernetes version has been upgraded on all nodes and all Kubernetes related packaged components are available. This prevents LCM from moving to the next upgrade phase before the Kubernetes upgrade has fully finished.
 
-## Additional Components Upgrade Phase
+## Additional Components Apply Phase
 
 ![Helm upgrade phase](images/lcm-helm-upgrade-process.png)
 
-> NOTE: As of this moment LCM supports upgrading only additional components deployed via Helm charts.
+> NOTE: As of this moment LCM supports applying only additional components deployed via Helm charts.
 
-LCM upgrades a Helm chart by locating the corresponding `HelmChart` resource on the cluster and updating its contents. If no `HelmChart` resource exists but a Helm release is present, LCM creates a `HelmChart` resource for that release.
+LCM applies a Helm chart by reconciling the corresponding `HelmChart` resource on the cluster. If no `HelmChart` resource exists, LCM creates one from the release manifest. If a Helm release is already present, LCM preserves the installed release namespace while updating the chart version, repository, and values wiring.
 
-When a `HelmChart` resource is created or updated, the `Helm Controller` creates a workload to apply the requested chart changes. LCM monitors this workload and marks the chart as upgraded **only after** the workload completes successfully.
+When a `HelmChart` resource is created or updated, the `Helm Controller` creates a workload to apply the requested chart changes. LCM monitors this workload and marks the chart as applied **only after** the workload completes successfully.
 
-LCM repeats this process for each Helm chart that is both defined in the release manifest and present on the cluster. Charts from the `core platform` manifest are upgraded **before** charts from the `solution` release manifest. Declared chart dependencies are **always** upgraded first. Charts that are defined in the release manifest but missing from the cluster are skipped. Charts that are already running at the desired version are not upgraded.
+LCM repeats this process for each Helm chart defined in the release manifest. Charts from the `core platform` manifest are applied **before** charts from the `solution` release manifest. Declared chart dependencies are **always** applied first. A chart without an existing Helm release is installed from the manifest and requires an explicit target namespace in the manifest. Charts that are already running at the desired version are not changed unless their runtime values wiring needs to be reconciled.
 
-This phase is marked as `Completed` only after all Helm charts defined in the release manifest have been successfully upgraded or skipped.
+This phase is marked as `Completed` only after all Helm charts defined in the release manifest have been successfully applied.

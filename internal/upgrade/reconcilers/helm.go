@@ -88,7 +88,6 @@ func (r *HelmReconciler) Reconcile(ctx context.Context, config *upgrade.Config) 
 }
 
 // reconcileHelmCharts ensures the HelmChart resources exist and are up to date.
-// Only charts that are already installed on the cluster will be upgraded.
 // Charts are processed in dependency order.
 func (r *HelmReconciler) reconcileHelmCharts(ctx context.Context, releaseName, releaseVersion string, config *upgrade.HelmChartConfig) (*upgrade.PhaseStatus, error) {
 	logger := log.FromContext(ctx)
@@ -115,7 +114,7 @@ func (r *HelmReconciler) reconcileHelmCharts(ctx context.Context, releaseName, r
 
 	var results []chartUpgradeResult
 	for _, chart := range orderedCharts {
-		state, err := r.reconcileChart(ctx, chart, runtimeSourcesForChart(config, chart.GetName()))
+		state, err := r.reconcileChart(ctx, chart, config.CanInstallAbsentChart(chart.GetName()), runtimeSourcesForChart(config, chart.GetName()))
 		if err != nil {
 			var runtimeErr *upgrade.RuntimeValueSourceError
 			if !errors.As(err, &runtimeErr) {
@@ -222,8 +221,7 @@ func sortChartsByDependencies(charts []*api.HelmChart) ([]*api.HelmChart, error)
 }
 
 // reconcileChart reconciles a single chart and returns its state.
-// If the chart is not installed on the cluster, it is skipped.
-func (r *HelmReconciler) reconcileChart(ctx context.Context, chart *api.HelmChart, runtimeSources []upgrade.RuntimeValueSource) (helm.ChartState, error) {
+func (r *HelmReconciler) reconcileChart(ctx context.Context, chart *api.HelmChart, installWhenAbsent bool, runtimeSources []upgrade.RuntimeValueSource) (helm.ChartState, error) {
 	logger := log.FromContext(ctx)
 	chartName := chart.GetName()
 
@@ -231,8 +229,11 @@ func (r *HelmReconciler) reconcileChart(ctx context.Context, chart *api.HelmChar
 	helmRelease, err := r.helmClient.RetrieveRelease(chartName)
 	if err != nil {
 		if errors.Is(err, helm.ErrReleaseNotFound) {
-			logger.Info("Chart not installed on cluster, skipping", "chart", chartName)
-			return helm.ChartStateNotInstalled, nil
+			if !installWhenAbsent {
+				logger.Info("Skipping absent chart install", "chart", chartName)
+				return helm.ChartStateSkipped, nil
+			}
+			return r.reconcileAbsentReleaseChart(ctx, chart, runtimeSources)
 		}
 		return helm.ChartStateUnknown, fmt.Errorf("retrieving helm release: %w", err)
 	}
@@ -278,10 +279,62 @@ func (r *HelmReconciler) reconcileChart(ctx context.Context, chart *api.HelmChar
 		if err := r.validateRuntimeValueSources(ctx, chart.GetName(), runtimeSources); err != nil {
 			return helm.ChartStateFailed, err
 		}
-		return helm.ChartStateInProgress, r.updateHelmChart(ctx, chart, existing, runtimeSources)
+		return helm.ChartStateInProgress, r.updateHelmChart(ctx, chart, existing, "", runtimeSources)
 	}
 
 	// HelmChart exists with target version, check job status
+	return r.evaluateHelmChartJobStatus(ctx, existing)
+}
+
+func (r *HelmReconciler) reconcileAbsentReleaseChart(ctx context.Context, chart *api.HelmChart, runtimeSources []upgrade.RuntimeValueSource) (helm.ChartState, error) {
+	logger := log.FromContext(ctx)
+	chartName := chart.GetName()
+
+	if chart.Namespace == "" {
+		return helm.ChartStateFailed, &upgrade.RuntimeValueSourceError{Message: fmt.Sprintf(
+			"Manifest chart %q requires a namespace for new install",
+			chartName,
+		)}
+	}
+
+	existing := &helmv1.HelmChart{}
+	err := r.Get(ctx, types.NamespacedName{
+		Name:      chartName,
+		Namespace: HelmChartNamespace,
+	}, existing)
+
+	if apierrors.IsNotFound(err) {
+		if err := r.validateRuntimeValueSources(ctx, chartName, runtimeSources); err != nil {
+			return helm.ChartStateFailed, err
+		}
+
+		logger.Info("Creating HelmChart CR for install", "chart", chartName, "targetVersion", chart.Version, "targetNamespace", chart.Namespace)
+		helmChart, err := r.buildHelmChart(chart, chart.Namespace, runtimeSources)
+		if err != nil {
+			return helm.ChartStateFailed, fmt.Errorf("building HelmChart: %w", err)
+		}
+		return helm.ChartStateInProgress, r.Create(ctx, helmChart)
+	}
+
+	if err != nil {
+		return helm.ChartStateUnknown, fmt.Errorf("getting HelmChart: %w", err)
+	}
+
+	desiredValuesSecrets := toHelmValuesSecrets(runtimeSources)
+	valuesSecretsEqual := slices.EqualFunc(existing.Spec.ValuesSecrets, desiredValuesSecrets, func(a, b helmv1.SecretSpec) bool {
+		return a.Name == b.Name && slices.Equal(a.Keys, b.Keys) && a.IgnoreUpdates == b.IgnoreUpdates
+	})
+
+	if existing.Spec.Version != chart.Version || existing.Spec.TargetNamespace != chart.Namespace || !valuesSecretsEqual {
+		logger.Info("Updating HelmChart for desired release wiring", "chart", chartName,
+			"currentVersion", existing.Spec.Version,
+			"targetVersion", chart.Version)
+		if err := r.validateRuntimeValueSources(ctx, chartName, runtimeSources); err != nil {
+			return helm.ChartStateFailed, err
+		}
+		return helm.ChartStateInProgress, r.updateHelmChart(ctx, chart, existing, chart.Namespace, runtimeSources)
+	}
+
 	return r.evaluateHelmChartJobStatus(ctx, existing)
 }
 
@@ -305,8 +358,8 @@ func (r *HelmReconciler) createHelmChartFromRelease(ctx context.Context, chart *
 	return r.Create(ctx, helmChart)
 }
 
-// updateHelmChart updates an existing HelmChart CR to trigger an upgrade.
-func (r *HelmReconciler) updateHelmChart(ctx context.Context, chart *api.HelmChart, existing *helmv1.HelmChart, runtimeSources []upgrade.RuntimeValueSource) error {
+// updateHelmChart updates an existing HelmChart CR to trigger an install or upgrade.
+func (r *HelmReconciler) updateHelmChart(ctx context.Context, chart *api.HelmChart, existing *helmv1.HelmChart, targetNamespace string, runtimeSources []upgrade.RuntimeValueSource) error {
 	repoURL, err := r.resolveRepositoryURL(chart)
 	if err != nil {
 		return fmt.Errorf("parsing repository URL for chart %q: %w", chart.Name, err)
@@ -329,6 +382,10 @@ func (r *HelmReconciler) updateHelmChart(ctx context.Context, chart *api.HelmCha
 		existing.Spec.Chart = chart.Chart
 		existing.Spec.Repo = repoURL.String()
 	}
+	if targetNamespace != "" {
+		existing.Spec.TargetNamespace = targetNamespace
+	}
+	existing.Spec.CreateNamespace = existing.Spec.TargetNamespace != ""
 	existing.Spec.ValuesSecrets = toHelmValuesSecrets(runtimeSources)
 
 	// Merge existing values with new manifest values
@@ -381,6 +438,7 @@ func (r *HelmReconciler) buildHelmChart(chart *api.HelmChart, targetNamespace st
 		Spec: helmv1.HelmChartSpec{
 			Version:         chart.Version,
 			TargetNamespace: targetNamespace,
+			CreateNamespace: targetNamespace != "",
 			BackOffLimit:    &backoffLimit,
 			ValuesSecrets:   toHelmValuesSecrets(runtimeSources),
 		},
@@ -492,12 +550,12 @@ func (r *HelmReconciler) evaluateHelmChartJobStatus(ctx context.Context, chart *
 	return helm.ChartStateFailed, nil
 }
 
-// aggregateResults aggregates chart upgrade results into a single PhaseStatus.
+// aggregateResults aggregates chart apply results into a single PhaseStatus.
 func (r *HelmReconciler) aggregateResults(results []chartUpgradeResult, totalCharts int) *upgrade.PhaseStatus {
 	if len(results) == 0 {
 		return &upgrade.PhaseStatus{
 			State:   lifecyclev1alpha1.UpgradeSucceeded,
-			Message: "No Helm charts to reconcile",
+			Message: "No Helm charts to apply",
 		}
 	}
 
@@ -515,7 +573,7 @@ func (r *HelmReconciler) aggregateResults(results []chartUpgradeResult, totalCha
 			inProgress++
 		case helm.ChartStateSucceeded, helm.ChartStateVersionAlreadyInstalled:
 			succeeded++
-		case helm.ChartStateNotInstalled:
+		case helm.ChartStateSkipped:
 			skipped++
 		}
 	}
@@ -523,27 +581,39 @@ func (r *HelmReconciler) aggregateResults(results []chartUpgradeResult, totalCha
 	if failed > 0 {
 		return &upgrade.PhaseStatus{
 			State:   lifecyclev1alpha1.UpgradeFailed,
-			Message: fmt.Sprintf("Chart %s upgrade failed", failedChart),
+			Message: fmt.Sprintf("Chart %s apply failed", failedChart),
 		}
 	}
 
 	if inProgress > 0 {
+		workTotal := totalCharts - skipped
+		if workTotal < succeeded+inProgress {
+			workTotal = succeeded + inProgress
+		}
+
 		return &upgrade.PhaseStatus{
 			State:   lifecyclev1alpha1.UpgradeInProgress,
-			Message: fmt.Sprintf("Helm charts in progress (%d/%d completed, %d skipped)", succeeded, totalCharts-skipped, skipped),
+			Message: fmt.Sprintf("Helm charts applying (%d/%d completed)", succeeded, workTotal),
 		}
 	}
 
-	if succeeded == 0 && skipped == totalCharts {
+	if succeeded == 0 && skipped > 0 {
 		return &upgrade.PhaseStatus{
 			State:   lifecyclev1alpha1.UpgradeSucceeded,
-			Message: "All Helm charts skipped (not installed on cluster)",
+			Message: fmt.Sprintf("No Helm charts applied; skipped %d absent charts", skipped),
+		}
+	}
+
+	if skipped > 0 {
+		return &upgrade.PhaseStatus{
+			State:   lifecyclev1alpha1.UpgradeSucceeded,
+			Message: fmt.Sprintf("All %d Helm charts applied successfully; skipped %d absent charts", succeeded, skipped),
 		}
 	}
 
 	return &upgrade.PhaseStatus{
 		State:   lifecyclev1alpha1.UpgradeSucceeded,
-		Message: fmt.Sprintf("All %d Helm charts upgraded successfully (%d skipped)", succeeded, skipped),
+		Message: fmt.Sprintf("All %d Helm charts applied successfully", succeeded),
 	}
 }
 

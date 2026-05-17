@@ -33,18 +33,16 @@ type ChartState int
 
 const (
 	ChartStateUnknown ChartState = iota
-	ChartStateNotInstalled
 	ChartStateVersionAlreadyInstalled
 	ChartStateInProgress
 	ChartStateFailed
 	ChartStateSucceeded
+	ChartStateSkipped
 )
 
 // String returns a human-readable representation of the chart state.
 func (s ChartState) String() string {
 	switch s {
-	case ChartStateNotInstalled:
-		return "not installed"
 	case ChartStateVersionAlreadyInstalled:
 		return "version already installed"
 	case ChartStateInProgress:
@@ -53,6 +51,8 @@ func (s ChartState) String() string {
 		return "failed"
 	case ChartStateSucceeded:
 		return "succeeded"
+	case ChartStateSkipped:
+		return "skipped"
 	default:
 		return "unknown"
 	}

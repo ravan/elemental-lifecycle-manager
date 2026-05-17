@@ -120,10 +120,11 @@ var _ = Describe("HelmReconciler", func() {
 
 				Expect(err).NotTo(HaveOccurred())
 				Expect(status).NotTo(BeNil())
-				Expect(status.Message).To(Equal("All 1 Helm charts upgraded successfully (0 skipped)"))
+				Expect(status.Message).To(Equal("All 1 Helm charts applied successfully"))
 			})
 
 			It("should skip chart not installed on cluster", func() {
+				config.HelmCharts.InstallAbsentCharts = map[string]bool{"chart1": false}
 				mockHelm.RetrieveReleaseFn = func(name string) (*helm.ReleaseInfo, error) {
 					return nil, helm.ErrReleaseNotFound
 				}

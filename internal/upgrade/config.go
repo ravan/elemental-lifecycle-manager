@@ -75,6 +75,9 @@ type HelmChartConfig struct {
 	Charts []*api.HelmChart
 	// Repositories is the list of Helm repositories.
 	Repositories []*api.HelmRepository
+	// InstallAbsentCharts controls whether ELM may install a chart when no Helm release exists.
+	// Missing entries default to true for compatibility with callers that build HelmChartConfig directly.
+	InstallAbsentCharts map[string]bool
 	// RuntimeValueSources contains chart-keyed runtime values sources in Release spec order.
 	RuntimeValueSources map[string][]RuntimeValueSource
 }
@@ -143,20 +146,27 @@ func NewConfig(manifest *resolver.ResolvedManifest, releaseVersion string, relea
 // helmChartConfig merges Helm configurations from core and solution manifests.
 func helmChartConfig(core, solution *api.Helm) *HelmChartConfig {
 	config := &HelmChartConfig{
-		Charts:       make([]*api.HelmChart, 0),
-		Repositories: make([]*api.HelmRepository, 0),
+		Charts:              make([]*api.HelmChart, 0),
+		Repositories:        make([]*api.HelmRepository, 0),
+		InstallAbsentCharts: make(map[string]bool),
 	}
 
 	// Add core charts and repositories
 	if core != nil {
 		config.Charts = append(config.Charts, core.Charts...)
 		config.Repositories = append(config.Repositories, core.Repositories...)
+		for _, chart := range core.Charts {
+			config.InstallAbsentCharts[chart.GetName()] = false
+		}
 	}
 
 	// Add solution charts and repositories
 	if solution != nil {
 		config.Charts = append(config.Charts, solution.Charts...)
 		config.Repositories = append(config.Repositories, solution.Repositories...)
+		for _, chart := range solution.Charts {
+			config.InstallAbsentCharts[chart.GetName()] = true
+		}
 	}
 
 	if len(config.Charts) == 0 && len(config.Repositories) == 0 {
@@ -164,4 +174,16 @@ func helmChartConfig(core, solution *api.Helm) *HelmChartConfig {
 	}
 
 	return config
+}
+
+// CanInstallAbsentChart reports whether ELM may install a chart when no Helm release exists.
+func (c *HelmChartConfig) CanInstallAbsentChart(chartName string) bool {
+	if c == nil || c.InstallAbsentCharts == nil {
+		return true
+	}
+	allowed, ok := c.InstallAbsentCharts[chartName]
+	if !ok {
+		return true
+	}
+	return allowed
 }
