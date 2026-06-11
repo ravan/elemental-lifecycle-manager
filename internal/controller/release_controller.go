@@ -53,6 +53,7 @@ type ReleaseReconciler struct {
 
 	RetrieveManifest func(ctx context.Context, registry, version string) (*resolver.ResolvedManifest, error)
 	Pipeline         *upgrade.Pipeline
+	PlanTolerations  []corev1.Toleration
 }
 
 // +kubebuilder:rbac:groups=lifecycle.suse.com,resources=releases,verbs=get;list;watch;create;update;patch;delete
@@ -238,7 +239,12 @@ func (r *ReleaseReconciler) parseUpgradeConfig(ctx context.Context, manifest *re
 		return nil, fmt.Errorf("parsing drain options: %w", err)
 	}
 
-	return upgrade.NewConfig(manifest, release.Spec.Version, types.NamespacedName{Name: release.Name, Namespace: release.Namespace}, opts, release.Spec.ChartValuesFrom)
+	config, err = upgrade.NewConfig(manifest, release.Spec.Version, types.NamespacedName{Name: release.Name, Namespace: release.Namespace}, opts, release.Spec.ChartValuesFrom)
+	if err != nil {
+		return nil, err
+	}
+	config.PlanTolerations = append([]corev1.Toleration(nil), r.PlanTolerations...)
+	return config, nil
 }
 
 // cleanupOldVersionPlans deletes SUC Plans from a previous version.

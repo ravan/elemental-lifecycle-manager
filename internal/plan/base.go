@@ -18,6 +18,7 @@ limitations under the License.
 package plan
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
@@ -32,7 +33,7 @@ const (
 	ControlPlaneLabel = "node-role.kubernetes.io/control-plane"
 )
 
-func basePlan(name string, drain bool) *upgradecattlev1.Plan {
+func basePlan(name string, drain bool, tolerations []corev1.Toleration) *upgradecattlev1.Plan {
 	const (
 		kind               = "Plan"
 		apiVersion         = "upgrade.cattle.io/v1"
@@ -52,6 +53,8 @@ func basePlan(name string, drain bool) *upgradecattlev1.Plan {
 			ServiceAccountName: serviceAccountName,
 		},
 	}
+
+	plan.Spec.Tolerations = append([]corev1.Toleration(nil), tolerations...)
 
 	if drain {
 		timeout := intstr.FromString("15m")

@@ -28,6 +28,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	upgradecattlev1 "github.com/rancher/system-upgrade-controller/pkg/apis/upgrade.cattle.io/v1"
 	lifecyclev1alpha1 "github.com/suse/elemental-lifecycle-manager/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -51,13 +52,13 @@ func osWorkerName(version string) string {
 }
 
 // OSControlPlane builds a SUC Plan for OS upgrades on control plane nodes.
-func OSControlPlane(releaseName, osImage, osVersion, releaseVersion string, drain bool) (*upgradecattlev1.Plan, error) {
+func OSControlPlane(releaseName, osImage, osVersion, releaseVersion string, drain bool, tolerations []corev1.Toleration) (*upgradecattlev1.Plan, error) {
 	script, err := parseUpgradeScript(osImage)
 	if err != nil {
 		return nil, fmt.Errorf("parsing OS upgrade script: %w", err)
 	}
 
-	p := basePlan(osControlPlaneName(osVersion), drain)
+	p := basePlan(osControlPlaneName(osVersion), drain, tolerations)
 	p.Labels = map[string]string{
 		lifecyclev1alpha1.ReleaseNameLabel:    releaseName,
 		lifecyclev1alpha1.ReleaseVersionLabel: lifecyclev1alpha1.SanitizeVersion(releaseVersion),
@@ -81,13 +82,13 @@ func OSControlPlane(releaseName, osImage, osVersion, releaseVersion string, drai
 }
 
 // OSWorker builds a SUC Plan for OS upgrades on worker nodes.
-func OSWorker(releaseName, osImage, osVersion, releaseVersion string, drain bool) (*upgradecattlev1.Plan, error) {
+func OSWorker(releaseName, osImage, osVersion, releaseVersion string, drain bool, tolerations []corev1.Toleration) (*upgradecattlev1.Plan, error) {
 	script, err := parseUpgradeScript(osImage)
 	if err != nil {
 		return nil, fmt.Errorf("parsing OS upgrade script: %w", err)
 	}
 
-	p := basePlan(osWorkerName(osVersion), drain)
+	p := basePlan(osWorkerName(osVersion), drain, tolerations)
 	p.Labels = map[string]string{
 		lifecyclev1alpha1.ReleaseNameLabel:    releaseName,
 		lifecyclev1alpha1.ReleaseVersionLabel: lifecyclev1alpha1.SanitizeVersion(releaseVersion),

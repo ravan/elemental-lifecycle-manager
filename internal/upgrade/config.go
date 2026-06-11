@@ -24,6 +24,7 @@ import (
 	lifecyclev1alpha1 "github.com/suse/elemental-lifecycle-manager/api/v1alpha1"
 	"github.com/suse/elemental/v3/pkg/manifest/api"
 	"github.com/suse/elemental/v3/pkg/manifest/resolver"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
 
@@ -39,6 +40,8 @@ type Config struct {
 	Kubernetes *KubernetesConfig
 	// HelmCharts contains all target Helm charts that need to be upgraded.
 	HelmCharts *HelmChartConfig
+	// PlanTolerations contains tolerations to apply to generated SUC Plans.
+	PlanTolerations []corev1.Toleration
 }
 
 // OSConfig contains configurations related to a specific operating system upgrade.

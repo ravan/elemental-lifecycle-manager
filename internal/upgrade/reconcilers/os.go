@@ -95,7 +95,7 @@ func (r *OSReconciler) Reconcile(ctx context.Context, config *upgrade.Config) (*
 // operation starts.
 func (r *OSReconciler) preparePlans(ctx context.Context, config *upgrade.Config) ([]*upgradecattlev1.Plan, error) {
 	osConfig := config.OS
-	cpPlan, err := plan.OSControlPlane(config.ReleaseNamespacedName.Name, osConfig.Image, osConfig.Version, config.ReleaseVersion, osConfig.DrainOpts.ControlPlane)
+	cpPlan, err := plan.OSControlPlane(config.ReleaseNamespacedName.Name, osConfig.Image, osConfig.Version, config.ReleaseVersion, osConfig.DrainOpts.ControlPlane, config.PlanTolerations)
 	if err != nil {
 		return nil, fmt.Errorf("generating OS control-plane plan: %w", err)
 	}
@@ -108,7 +108,7 @@ func (r *OSReconciler) preparePlans(ctx context.Context, config *upgrade.Config)
 	}
 
 	if !isControlPlaneOnlyCluster(allNodes.Items) {
-		wkPlan, err := plan.OSWorker(config.ReleaseNamespacedName.Name, osConfig.Image, osConfig.Version, config.ReleaseVersion, osConfig.DrainOpts.Worker)
+		wkPlan, err := plan.OSWorker(config.ReleaseNamespacedName.Name, osConfig.Image, osConfig.Version, config.ReleaseVersion, osConfig.DrainOpts.Worker, config.PlanTolerations)
 		if err != nil {
 			return nil, fmt.Errorf("generating OS worker plan: %w", err)
 		}

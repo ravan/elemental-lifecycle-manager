@@ -21,12 +21,13 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 )
 
 var _ = Describe("Base plan tests", func() {
 	It("Properly creates a plan without draining options", func() {
-		plan := basePlan("plan-1", false)
+		plan := basePlan("plan-1", false, nil)
 
 		Expect(plan).ToNot(BeNil())
 		Expect(plan.TypeMeta.Kind).To(Equal("Plan"))
@@ -43,7 +44,7 @@ var _ = Describe("Base plan tests", func() {
 	})
 
 	It("Properly creates a plan with draining options", func() {
-		plan := basePlan("plan-1", true)
+		plan := basePlan("plan-1", true, nil)
 
 		Expect(plan).ToNot(BeNil())
 		Expect(plan.TypeMeta.Kind).To(Equal("Plan"))
@@ -61,5 +62,28 @@ var _ = Describe("Base plan tests", func() {
 		Expect(ptr.Deref(plan.Spec.Drain.IgnoreDaemonSets, false)).To(BeTrue())
 		Expect(plan.Spec.Drain.Force).To(BeTrue())
 		Expect(plan.Spec.Drain.Timeout.String()).To(Equal("15m"))
+	})
+
+	It("sets configured tolerations without sharing the source slice", func() {
+		tolerations := []corev1.Toleration{
+			{
+				Key:      "rig.dev/server-workloads",
+				Operator: corev1.TolerationOpEqual,
+				Value:    "false",
+				Effect:   corev1.TaintEffectNoSchedule,
+			},
+		}
+
+		plan := basePlan("plan-1", false, tolerations)
+		tolerations[0].Value = "true"
+
+		Expect(plan.Spec.Tolerations).To(Equal([]corev1.Toleration{
+			{
+				Key:      "rig.dev/server-workloads",
+				Operator: corev1.TolerationOpEqual,
+				Value:    "false",
+				Effect:   corev1.TaintEffectNoSchedule,
+			},
+		}))
 	})
 })

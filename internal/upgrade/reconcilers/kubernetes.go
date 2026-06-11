@@ -162,7 +162,7 @@ func (r *KubernetesReconciler) Reconcile(ctx context.Context, config *upgrade.Co
 // operation starts.
 func (r *KubernetesReconciler) preparePlans(ctx context.Context, config *upgrade.Config) ([]*upgradecattlev1.Plan, error) {
 	k8sConfig := config.Kubernetes
-	cpPlan := plan.KubernetesControlPlane(config.ReleaseNamespacedName.Name, config.ReleaseVersion, k8sConfig.Version, k8sConfig.DrainOpts.ControlPlane)
+	cpPlan := plan.KubernetesControlPlane(config.ReleaseNamespacedName.Name, config.ReleaseVersion, k8sConfig.Version, k8sConfig.DrainOpts.ControlPlane, config.PlanTolerations)
 	planList := []*upgradecattlev1.Plan{cpPlan}
 
 	allNodes := &corev1.NodeList{}
@@ -171,7 +171,7 @@ func (r *KubernetesReconciler) preparePlans(ctx context.Context, config *upgrade
 	}
 
 	if !isControlPlaneOnlyCluster(allNodes.Items) {
-		wkPlan := plan.KubernetesWorker(config.ReleaseNamespacedName.Name, config.ReleaseVersion, k8sConfig.Version, k8sConfig.DrainOpts.Worker)
+		wkPlan := plan.KubernetesWorker(config.ReleaseNamespacedName.Name, config.ReleaseVersion, k8sConfig.Version, k8sConfig.DrainOpts.Worker, config.PlanTolerations)
 		planList = append(planList, wkPlan)
 	}
 

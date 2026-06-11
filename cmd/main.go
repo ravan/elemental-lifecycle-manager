@@ -19,12 +19,15 @@ package main
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"strings"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/discovery"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
@@ -71,6 +74,7 @@ func main() {
 	var webhookCertPath, webhookCertName, webhookCertKey string
 	var enableLeaderElection bool
 	var probeAddr string
+	var sucPlanTolerationsJSON string
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var tlsOpts []func(*tls.Config)
@@ -91,6 +95,8 @@ func main() {
 	flag.StringVar(&metricsCertKey, "metrics-cert-key", "tls.key", "The name of the metrics server key file.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
+	flag.StringVar(&sucPlanTolerationsJSON, "suc-plan-tolerations-json", "[]",
+		"JSON-encoded list of Kubernetes tolerations to apply to generated SUC Plans.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -98,6 +104,12 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	sucPlanTolerations, err := parseSUCPlanTolerationsJSON(sucPlanTolerationsJSON)
+	if err != nil {
+		setupLog.Error(err, "Invalid SUC Plan tolerations")
+		os.Exit(1)
+	}
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -205,6 +217,7 @@ func main() {
 		Client:           mgr.GetClient(),
 		Scheme:           mgr.GetScheme(),
 		RetrieveManifest: release.RetrieveManifest,
+		PlanTolerations:  sucPlanTolerations,
 		Pipeline: upgrade.NewPipeline(
 			reconcilers.NewOSReconciler(k8sClient, sucPlanReconciler),
 			reconcilers.NewKubernetesReconciler(
@@ -241,4 +254,12 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+func parseSUCPlanTolerationsJSON(value string) ([]corev1.Toleration, error) {
+	var tolerations []corev1.Toleration
+	if err := json.Unmarshal([]byte(value), &tolerations); err != nil {
+		return nil, fmt.Errorf("parsing SUC Plan tolerations JSON: %w", err)
+	}
+	return tolerations, nil
 }

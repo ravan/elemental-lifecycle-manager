@@ -22,6 +22,7 @@ import (
 
 	upgradecattlev1 "github.com/rancher/system-upgrade-controller/pkg/apis/upgrade.cattle.io/v1"
 	lifecyclev1alpha1 "github.com/suse/elemental-lifecycle-manager/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -42,8 +43,8 @@ func kubernetesWorkerName(version string) string {
 }
 
 // KubernetesControlPlane builds a SUC Plan for Kubernetes upgrades on control plane nodes.
-func KubernetesControlPlane(releaseName, releaseVersion, k8sVersion string, drain bool) *upgradecattlev1.Plan {
-	p := basePlan(kubernetesControlPlaneName(k8sVersion), drain)
+func KubernetesControlPlane(releaseName, releaseVersion, k8sVersion string, drain bool, tolerations []corev1.Toleration) *upgradecattlev1.Plan {
+	p := basePlan(kubernetesControlPlaneName(k8sVersion), drain, tolerations)
 	p.Labels = map[string]string{
 		lifecyclev1alpha1.ReleaseNameLabel:    releaseName,
 		lifecyclev1alpha1.ReleaseVersionLabel: lifecyclev1alpha1.SanitizeVersion(releaseVersion),
@@ -65,10 +66,10 @@ func KubernetesControlPlane(releaseName, releaseVersion, k8sVersion string, drai
 }
 
 // KubernetesWorker builds a SUC Plan for Kubernetes upgrades on worker nodes.
-func KubernetesWorker(releaseName, releaseVersion, k8sVersion string, drain bool) *upgradecattlev1.Plan {
+func KubernetesWorker(releaseName, releaseVersion, k8sVersion string, drain bool, tolerations []corev1.Toleration) *upgradecattlev1.Plan {
 	controlPlanePlanName := kubernetesControlPlaneName(k8sVersion)
 
-	p := basePlan(kubernetesWorkerName(k8sVersion), drain)
+	p := basePlan(kubernetesWorkerName(k8sVersion), drain, tolerations)
 	p.Labels = map[string]string{
 		lifecyclev1alpha1.ReleaseNameLabel:    releaseName,
 		lifecyclev1alpha1.ReleaseVersionLabel: lifecyclev1alpha1.SanitizeVersion(releaseVersion),

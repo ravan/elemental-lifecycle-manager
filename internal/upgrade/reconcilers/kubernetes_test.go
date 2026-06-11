@@ -122,6 +122,37 @@ var _ = Describe("KubernetesReconciler", func() {
 				Expect(snapshotGenerated).To(BeTrue())
 			})
 
+			It("should apply configured plan tolerations", func() {
+				config.PlanTolerations = []corev1.Toleration{
+					{
+						Key:      "rig.dev/server-workloads",
+						Operator: corev1.TolerationOpEqual,
+						Value:    "false",
+						Effect:   corev1.TaintEffectNoSchedule,
+					},
+				}
+				mockPlanRec.ReconcileFn = func(ctx context.Context, desired *upgradecattlev1.Plan) (*reconcilers.PlanResult, error) {
+					Expect(desired.Spec.Tolerations).To(Equal(config.PlanTolerations))
+					return &reconcilers.PlanResult{
+						Status: &upgrade.PhaseStatus{
+							State:   lifecyclev1alpha1.PlanComplete,
+							Message: testCompleteMsg,
+						},
+						Nodes: []corev1.Node{*testutil.NewTestNode("cp1", true, testutil.WithVersion("v1.30.0"))},
+					}, nil
+				}
+				mockPackagedHandler.ReconcileAvailabilityFn = func(ctx context.Context, targetVersion string, snapshot *reconcilers.PackagedComponentsSnapshot) (*upgrade.PhaseStatus, error) {
+					return &upgrade.PhaseStatus{
+						State:   lifecyclev1alpha1.K8sPackagedComponentsAvailable,
+						Message: testComponentsAvailable,
+					}, nil
+				}
+
+				_, err := reconciler.Reconcile(ctx, config)
+
+				Expect(err).NotTo(HaveOccurred())
+			})
+
 			It("should return error if snapshot generation fails", func() {
 				mockPackagedHandler.GenerateSnapshotFn = func(ctx context.Context, config *upgrade.Config) (*reconcilers.PackagedComponentsSnapshot, error) {
 					return nil, fmt.Errorf("snapshot generation failed")

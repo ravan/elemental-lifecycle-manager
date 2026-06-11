@@ -63,7 +63,7 @@ var _ = Describe("Kubernetes plan tests", func() {
 		var plan *upgradecattlev1.Plan
 
 		BeforeAll(func() {
-			plan = KubernetesControlPlane(releaseName, releaseVersion, k8sVersion, drain)
+			plan = KubernetesControlPlane(releaseName, releaseVersion, k8sVersion, drain, nil)
 		})
 
 		It("creates a plan with correct metadata", func() {
@@ -114,7 +114,7 @@ var _ = Describe("Kubernetes plan tests", func() {
 		var plan *upgradecattlev1.Plan
 
 		BeforeAll(func() {
-			plan = KubernetesWorker(releaseName, releaseVersion, k8sVersion, drain)
+			plan = KubernetesWorker(releaseName, releaseVersion, k8sVersion, drain, nil)
 		})
 
 		It("creates a plan with correct metadata", func() {

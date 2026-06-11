@@ -111,6 +111,31 @@ var _ = Describe("OSReconciler", func() {
 				Expect(status.State).To(Equal(lifecyclev1alpha1.UpgradeSucceeded))
 				Expect(status.Message).To(Equal("All nodes upgraded successfully"))
 			})
+
+			It("should apply configured plan tolerations", func() {
+				config.PlanTolerations = []corev1.Toleration{
+					{
+						Key:      "rig.dev/server-workloads",
+						Operator: corev1.TolerationOpEqual,
+						Value:    "false",
+						Effect:   corev1.TaintEffectNoSchedule,
+					},
+				}
+				mockPlanRec.ReconcileFn = func(ctx context.Context, desired *upgradecattlev1.Plan) (*reconcilers.PlanResult, error) {
+					Expect(desired.Spec.Tolerations).To(Equal(config.PlanTolerations))
+					return &reconcilers.PlanResult{
+						Status: &upgrade.PhaseStatus{
+							State:   lifecyclev1alpha1.PlanComplete,
+							Message: testPlanCompleted,
+						},
+						Nodes: []corev1.Node{},
+					}, nil
+				}
+
+				_, err := reconciler.Reconcile(ctx, config)
+
+				Expect(err).NotTo(HaveOccurred())
+			})
 		})
 
 		Context("with control-plane and worker nodes", func() {

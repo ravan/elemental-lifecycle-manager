@@ -93,7 +93,7 @@ upgrader "$INCOMING" && chroot /host reboot
 
 		BeforeEach(func() {
 			var err error
-			plan, err = OSControlPlane(releaseName, osImage, osVersion, releaseVersion, drain)
+			plan, err = OSControlPlane(releaseName, osImage, osVersion, releaseVersion, drain, nil)
 			Expect(err).ToNot(HaveOccurred())
 		})
 
@@ -148,7 +148,7 @@ upgrader "$INCOMING" && chroot /host reboot
 
 		BeforeEach(func() {
 			var err error
-			plan, err = OSWorker(releaseName, osImage, osVersion, releaseVersion, drain)
+			plan, err = OSWorker(releaseName, osImage, osVersion, releaseVersion, drain, nil)
 			Expect(err).ToNot(HaveOccurred())
 		})
 
