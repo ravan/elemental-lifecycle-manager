@@ -19,6 +19,8 @@ package plan
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -44,20 +46,24 @@ DEPLOYMENT="${DEPLOYMENT:-$HOST/etc/elemental/deployment.yaml}"
 OS_IMAGE_REPO="registry.example.com/elemental-os"
 OS_VERSION="1.2.3"
 INCOMING="$OS_IMAGE_REPO:$OS_VERSION"
-CURRENT=$(grep -F "uri: oci://$OS_IMAGE_REPO" "$DEPLOYMENT" 2>/dev/null || true)
+TARGET_REFS="
+registry.example.com/elemental-os:1.2.3
+oci://registry.example.com/elemental-os:1.2.3
+docker://registry.example.com/elemental-os:1.2.3"
+CURRENT_REFS=$(sed -n 's/^[[:space:]]*uri:[[:space:]]*//p' "$DEPLOYMENT" 2>/dev/null || true)
 
 # On fresh systems, we have a sourceOS specified with raw (e.g. raw://../squashfs.img) data
-# instead of from an OCI image, so for instances that CURRENT is empty we
+# instead of from an OCI image, so for instances that CURRENT_REFS is empty we
 # assume that this is a fresh system and proceed with the upgrade.
-if [ -n "$CURRENT" ]; then
-	# Extract the prefix (e.g. "uri: oci://") before the OS_IMAGE_REPO,
-	# so that it can be stripped in the next step.
-    prefix=${CURRENT%%"$OS_IMAGE_REPO"*}
-	CURRENT=${CURRENT#"$prefix"}
-    if [ "$CURRENT" = "$INCOMING" ]; then
-        echo "Active OS image is already at correct version $OS_VERSION. Upgrade has been performed."
-        exit 0
-    fi
+if [ -n "$CURRENT_REFS" ]; then
+    for CURRENT in $CURRENT_REFS; do
+        for TARGET in $TARGET_REFS; do
+            if [ "$CURRENT" = "$TARGET" ]; then
+                echo "Active OS image is already at correct version $OS_VERSION. Upgrade has been performed."
+                exit 0
+            fi
+        done
+    done
 fi
 
 upgrader "$INCOMING" && chroot /host reboot
@@ -218,5 +224,77 @@ upgrader "$INCOMING" && chroot /host reboot
 			Expect(err).ToNot(HaveOccurred())
 			Expect(script).To(Equal(expectedRemoteUpgradeScript))
 		})
+
+		DescribeTable("skips when deployment metadata already references the target OS",
+			func(deploymentYAML string) {
+				stdout, upgraderCalled := runUpgradeScript(osImage, deploymentYAML)
+				Expect(stdout).To(ContainSubstring("Active OS image is already at correct version 1.2.3"))
+				Expect(upgraderCalled).To(BeFalse())
+			},
+			Entry("direct OCI source", `sourceOS:
+  uri: oci://registry.example.com/elemental-os:1.2.3
+`),
+			Entry("OCI provenance under raw source", `sourceOS:
+  uri: raw:///run/initramfs/squashfs.img
+  provenance:
+    uri: oci://registry.example.com/elemental-os:1.2.3
+`),
+			Entry("docker canonical source", `sourceOS:
+  uri: docker://registry.example.com/elemental-os:1.2.3
+`),
+		)
+
+		It("skips when Docker Hub canonical target matches docker.io OCI provenance", func() {
+			stdout, upgraderCalled := runUpgradeScript("index.docker.io/ravan/uc-base-os:1.2.3", `sourceOS:
+  uri: raw:///run/initramfs/live/LiveOS/squashfs.img
+  provenance:
+    uri: oci://docker.io/ravan/uc-base-os:1.2.3
+`)
+			Expect(stdout).To(ContainSubstring("Active OS image is already at correct version 1.2.3"))
+			Expect(upgraderCalled).To(BeFalse())
+		})
+
+		DescribeTable("runs upgrader when deployment metadata does not identify the target OS",
+			func(deploymentYAML string) {
+				_, upgraderCalled := runUpgradeScript(osImage, deploymentYAML)
+				Expect(upgraderCalled).To(BeTrue())
+			},
+			Entry("different OCI tag", `sourceOS:
+  uri: oci://registry.example.com/elemental-os:9.9.9
+`),
+			Entry("raw source without provenance", `sourceOS:
+  uri: raw:///run/initramfs/squashfs.img
+`),
+		)
 	})
 })
+
+func runUpgradeScript(osImage, deploymentYAML string) (string, bool) {
+	GinkgoHelper()
+
+	dir := GinkgoT().TempDir()
+	host := filepath.Join(dir, "host")
+	Expect(os.MkdirAll(filepath.Join(host, "etc", "elemental"), 0755)).To(Succeed())
+	deploymentFile := filepath.Join(host, "etc", "elemental", "deployment.yaml")
+	Expect(os.WriteFile(deploymentFile, []byte(deploymentYAML), 0644)).To(Succeed())
+
+	binDir := filepath.Join(dir, "bin")
+	Expect(os.MkdirAll(binDir, 0755)).To(Succeed())
+	upgraderMarker := filepath.Join(dir, "upgrader-called")
+	Expect(os.WriteFile(filepath.Join(binDir, "upgrader"), []byte("#!/bin/sh\ntouch \"$UPGRADER_MARKER\"\n"), 0755)).To(Succeed())
+	Expect(os.WriteFile(filepath.Join(binDir, "chroot"), []byte("#!/bin/sh\nexit 0\n"), 0755)).To(Succeed())
+
+	script, err := parseUpgradeScript(osImage)
+	Expect(err).ToNot(HaveOccurred())
+	cmd := exec.Command("/bin/sh", "-c", script)
+	cmd.Env = append(os.Environ(),
+		"HOST="+host,
+		"PATH="+binDir+":"+os.Getenv("PATH"),
+		"UPGRADER_MARKER="+upgraderMarker,
+	)
+	output, err := cmd.CombinedOutput()
+	Expect(err).ToNot(HaveOccurred(), string(output))
+
+	_, err = os.Stat(upgraderMarker)
+	return string(output), err == nil
+}

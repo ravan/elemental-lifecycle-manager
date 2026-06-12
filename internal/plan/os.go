@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"text/template"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -116,6 +117,7 @@ func parseUpgradeScript(osImage string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("parsing OS image %q: %w", osImage, err)
 	}
+	acceptedRefs := acceptedOSImageRefs(ref)
 
 	tmpl, err := template.New("os-upgrade").Parse(osUpgradeScriptTpl)
 	if err != nil {
@@ -131,13 +133,15 @@ func parseUpgradeScript(osImage string) (string, error) {
 	}
 
 	data := struct {
-		FetchRemote    bool
-		OSImageRepo    string
-		OSImageVersion string
+		FetchRemote        bool
+		OSImageRepo        string
+		OSImageVersion     string
+		AcceptedTargetRefs []string
 	}{
-		FetchRemote:    fetchRemote(),
-		OSImageRepo:    ref.Context().Name(),
-		OSImageVersion: ref.TagStr(),
+		FetchRemote:        fetchRemote(),
+		OSImageRepo:        ref.Context().Name(),
+		OSImageVersion:     ref.TagStr(),
+		AcceptedTargetRefs: acceptedRefs,
 	}
 
 	var out bytes.Buffer
@@ -146,4 +150,38 @@ func parseUpgradeScript(osImage string) (string, error) {
 	}
 
 	return out.String(), nil
+}
+
+func acceptedOSImageRefs(ref name.Tag) []string {
+	refs := []string{}
+	seen := map[string]struct{}{}
+	add := func(ref string) {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return
+		}
+		if _, ok := seen[ref]; ok {
+			return
+		}
+		seen[ref] = struct{}{}
+		refs = append(refs, ref)
+	}
+
+	tagged := ref.Context().Name() + ":" + ref.TagStr()
+	add(tagged)
+	add(ref.String())
+	if ref.Context().RegistryStr() == "index.docker.io" {
+		repository := ref.Context().RepositoryStr()
+		add("docker.io/" + repository + ":" + ref.TagStr())
+		if strings.Contains(repository, "/") && !strings.HasPrefix(repository, "library/") {
+			add(repository + ":" + ref.TagStr())
+		}
+	}
+
+	for _, taggedRef := range append([]string{}, refs...) {
+		add("oci://" + taggedRef)
+		add("docker://" + taggedRef)
+	}
+
+	return refs
 }
