@@ -6,12 +6,12 @@ import (
 	"github.com/onsi/gomega"
 	"github.com/suse/elemental/v3/pkg/manifest/api"
 	"github.com/suse/elemental/v3/pkg/manifest/api/core"
-	"github.com/suse/elemental/v3/pkg/manifest/api/product"
+	"github.com/suse/elemental/v3/pkg/manifest/api/solution"
 	"github.com/suse/elemental/v3/pkg/manifest/resolver"
 	"k8s.io/apimachinery/pkg/types"
 )
 
-func TestNewConfigMarksCoreChartsAsNotInstallableWhenProductExtensionExists(t *testing.T) {
+func TestNewConfigMarksCoreChartsAsNotInstallableWhenSolutionExtensionExists(t *testing.T) {
 	g := gomega.NewWithT(t)
 
 	config, err := NewConfig(resolvedManifestWithCharts(
@@ -44,7 +44,7 @@ func TestHelmChartConfigDefaultsUnknownInstallPolicyToInstallable(t *testing.T) 
 	g.Expect(config.CanInstallAbsentChart("docs")).To(gomega.BeTrue())
 }
 
-func resolvedManifestWithCharts(coreCharts, productCharts []*api.HelmChart) *resolver.ResolvedManifest {
+func resolvedManifestWithCharts(coreCharts, solutionCharts []*api.HelmChart) *resolver.ResolvedManifest {
 	manifest := &resolver.ResolvedManifest{
 		CorePlatform: &core.ReleaseManifest{
 			Components: core.Components{
@@ -54,11 +54,11 @@ func resolvedManifestWithCharts(coreCharts, productCharts []*api.HelmChart) *res
 			},
 		},
 	}
-	if productCharts != nil {
-		manifest.ProductExtension = &product.ReleaseManifest{
-			CorePlatform: &product.CorePlatform{Image: "registry.example.com/core:1.0.0"},
-			Components: product.Components{
-				Helm: &api.Helm{Charts: productCharts},
+	if solutionCharts != nil {
+		manifest.SolutionExtension = &solution.ReleaseManifest{
+			CorePlatform: &solution.CorePlatform{Image: "registry.example.com/core:1.0.0"},
+			Components: solution.Components{
+				Helm: &api.Helm{Charts: solutionCharts},
 			},
 		}
 	}
